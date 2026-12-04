@@ -36,6 +36,7 @@ uses) and set `RNGIT_URL`, or pass `--url rns://...` per run. Other env vars:
 |---|---|---|
 | `RNS_HOST` / `RNS_PORT` | local rnsd TCP interface (both required) | — |
 | `RNGIT_IDENTITY` | path to pi's identity key | `~/.pi-rngit-work/identity.key` |
+| `RNGIT_LINK_STAMP_TIMEOUT_MS` | max time to mine a stamped link-request key when the node requires one (RNS 1.6) | `300000` |
 | `RNGIT_LOCK_TIMEOUT_MS` | max wait for the run lock (`0` fails fast) | `120000` |
 | `RNGIT_LOCK_STALE_MS` | age at which a stuck lock is broken | `900000` |
 

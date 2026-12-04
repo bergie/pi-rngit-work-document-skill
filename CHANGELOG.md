@@ -1,5 +1,8 @@
 # Changelog
 ## [Unreleased]
+### Fixed
+- Link establishment no longer fails with `Link.STAMP_FAILURE` against nodes requiring stamped link requests (RNS 1.6): the link-stamp mining budget is now 300 s instead of @reticulum/core's 15 s default, configurable via `RNGIT_LINK_STAMP_TIMEOUT_MS`
+- `WorkClient` now installs `@reticulum/node`'s fast `node:crypto` stamp engine (instead of the WebCrypto default) so stamped path requests and announces mine quickly, and releases the stamp worker on `close()`
 
 ## [0.8.0] - 2026-11-24
 ### Changed

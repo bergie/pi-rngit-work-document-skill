@@ -35,6 +35,7 @@ import {
   Status,
   statusLabel,
   toHashBytes,
+  WorkClient,
   WorkError,
 } from "../src/work-client.js";
 
@@ -419,4 +420,33 @@ test("loadConfig exposes lock tuning from env", () => {
   );
   assert.equal(defaults.lockTimeoutMs, 120000);
   assert.equal(defaults.lockStaleMs, 900000);
+});
+
+test("loadConfig exposes link stamp budget from env", () => {
+  const cfg = loadConfig(
+    { RNGIT_URL: URL, RNGIT_LINK_STAMP_TIMEOUT_MS: "60000" },
+    fixture((d) => d),
+  );
+  assert.equal(cfg.linkStampTimeoutMs, 60000);
+  const defaults = loadConfig(
+    { RNGIT_URL: URL },
+    fixture((d) => d),
+  );
+  assert.equal(defaults.linkStampTimeoutMs, 300000);
+});
+
+test("WorkClient carries the link stamp budget", () => {
+  const client = new WorkClient({
+    targetHash: toHashBytes(HASH_HEX),
+    group: "g",
+    repo: "r",
+    linkStampTimeoutMs: 42000,
+  });
+  assert.equal(client.linkStampTimeoutMs, 42000);
+  const defaults = new WorkClient({
+    targetHash: toHashBytes(HASH_HEX),
+    group: "g",
+    repo: "r",
+  });
+  assert.equal(defaults.linkStampTimeoutMs, 300000);
 });

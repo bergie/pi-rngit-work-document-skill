@@ -56,7 +56,9 @@ import {
 import {
   AutoInterface,
   LocalClientInterface,
+  stopNodeStamper,
   TCPClientInterface,
+  useNodeStamper,
 } from "@reticulum/node";
 import { createBz2 } from "./bz2.js";
 
@@ -527,6 +529,7 @@ export async function identityHashHex(identityPath) {
  *   identityPath: string,
  *   pathTimeoutMs: number,
  *   requestTimeoutMs: number,
+ *   linkStampTimeoutMs: number,
  * }}
  */
 export function loadConfig(env = process.env, cwd = process.cwd()) {
@@ -555,6 +558,7 @@ export function loadConfig(env = process.env, cwd = process.cwd()) {
     identityPath: env.RNGIT_IDENTITY ?? defaultIdentityPath(),
     pathTimeoutMs: Number(env.RNGIT_PATH_TIMEOUT_MS ?? 30000),
     requestTimeoutMs: Number(env.RNGIT_REQUEST_TIMEOUT_MS ?? 300000),
+    linkStampTimeoutMs: Number(env.RNGIT_LINK_STAMP_TIMEOUT_MS ?? 300000),
     lockTimeoutMs: Number(env.RNGIT_LOCK_TIMEOUT_MS ?? 120000),
     lockStaleMs: Number(env.RNGIT_LOCK_STALE_MS ?? 900000),
   };
@@ -659,6 +663,8 @@ export class WorkClient {
    * @param {import("@reticulum/core").Identity["storage"]} [options.storageAdapter] - Custom identity storage.
    * @param {number} [options.pathTimeoutMs=30000] - Max time to learn the remote identity.
    * @param {number} [options.requestTimeoutMs=300000] - Per-request response timeout.
+   * @param {number} [options.linkStampTimeoutMs=300000] - Max time to mine the stamped
+   *   ephemeral link-request key when the destination requires one (RNS 1.6).
    * @param {number} [options.identifyDelayMs=150] - Pause after `identify()` so the
    *   responder records the identity before the first request.
    */
@@ -674,6 +680,7 @@ export class WorkClient {
     this.rnsPort = options.rnsPort ?? null;
     this.pathTimeoutMs = options.pathTimeoutMs ?? 30000;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 300000;
+    this.linkStampTimeoutMs = options.linkStampTimeoutMs ?? 300000;
     this.identifyDelayMs = options.identifyDelayMs ?? 150;
     this.storage =
       options.storageAdapter ??
@@ -692,12 +699,29 @@ export class WorkClient {
    * @returns {Promise<void>}
    */
   async connect() {
+    // Prefer the fast node:crypto stamp engine over the WebCrypto default so
+    // stamped path requests and announces mine quickly; falls back silently
+    // to the core engine when workers are unavailable.
+    useNodeStamper();
     // rngit sends bz2-compressed Resources, so a bz2 module is mandatory.
     this.bz2 = await createBz2();
     this.rns = new Reticulum({
       storageAdapter: this.storage,
       compressionProvider: this.bz2,
     });
+    // RNS 1.6 destinations may require a stamped link request: the ephemeral
+    // X25519 key is mined against `dest_hash ‖ sig-pub` (one keypair per
+    // trial, so this is slow even with the fast engine). The core default of
+    // 15 s aborts legitimate mining on slow devices; give it the configured
+    // budget instead. The static is read through the class by Link.initiate,
+    // so it must be set on the constructor, not the instance.
+    const TransportClass =
+      /** @type {typeof import("@reticulum/core/src/transport/transport.js").TransportCore} */ (
+        this.rns.transport.constructor
+      );
+    TransportClass.LINK_STAMP_TIMEOUT = Math.ceil(
+      this.linkStampTimeoutMs / 1000,
+    );
     const shared = await LocalClientInterface.connectToSharedInstance();
     if (shared) {
       this.rns.addInterface(shared, true);
@@ -897,6 +921,9 @@ export class WorkClient {
       }
       this.link = null;
     }
+    // Release the stamp worker; short-lived CLI processes should not leave
+    // worker threads hanging around past the last operation.
+    await stopNodeStamper();
   }
 }
 
