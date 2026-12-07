@@ -1,5 +1,7 @@
 # Changelog
 ## [Unreleased]
+
+## [0.9.0] - 2026-12-07
 ### Fixed
 - Connect timeouts against nodes enforcing RNS 1.6.2 stamps, in three ways:
   - Updated `@reticulum/core` and `@reticulum/node` from 0.10.0 to 0.11.0, aligning the client with the RNS 1.6.2 enforcement rollout: `ALWAYS_STAMP_LINK_REQUESTS` is now on (a link request is stamped even when the destination announced no explicit cost — unstamped requests are rejected by enforcing responders, which previously surfaced as a silent link-establishment timeout), and stamp validation/enforcement defaults match upstream
