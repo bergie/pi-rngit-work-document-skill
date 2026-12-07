@@ -54,7 +54,7 @@ The target `rns://<hash>/<group>/<repo>` is resolved automatically, in order:
 | `RNGIT_IDENTITY` | path to the client identity key | `~/.pi-rngit-work/identity.key` |
 | `RNGIT_PATH_TIMEOUT_MS` | time to learn the remote identity | `30000` |
 | `RNGIT_REQUEST_TIMEOUT_MS` | per-request response timeout | `300000` |
-| `RNGIT_LINK_STAMP_TIMEOUT_MS` | max time to mine a stamped link-request key when the node requires one (RNS 1.6) | `300000` |
+| `RNGIT_LINK_STAMP_TIMEOUT_MS` | max time to mine a stamped link-request key when the node requires one (RNS 1.6) | `600000` |
 
 ### Bootstrapping permissions
 

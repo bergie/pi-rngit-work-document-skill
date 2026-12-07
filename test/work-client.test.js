@@ -33,6 +33,7 @@ import {
   parseRemoteUrl,
   parseResponse,
   Status,
+  stampFailureMessage,
   statusLabel,
   toHashBytes,
   WorkClient,
@@ -432,7 +433,9 @@ test("loadConfig exposes link stamp budget from env", () => {
     { RNGIT_URL: URL },
     fixture((d) => d),
   );
-  assert.equal(defaults.linkStampTimeoutMs, 300000);
+  // Must cover the exponential mining tail on slow devices (e.g. a 2^18
+  // keystamp at a few thousand trials/s on a phone).
+  assert.equal(defaults.linkStampTimeoutMs, 600000);
 });
 
 test("WorkClient carries the link stamp budget", () => {
@@ -448,5 +451,18 @@ test("WorkClient carries the link stamp budget", () => {
     group: "g",
     repo: "r",
   });
-  assert.equal(defaults.linkStampTimeoutMs, 300000);
+  assert.equal(defaults.linkStampTimeoutMs, 600000);
+});
+
+test("stamp failure message names the cost and both remedies", () => {
+  const msg = stampFailureMessage(18, 600000);
+  assert.match(msg, /cost 18/);
+  assert.match(msg, /262k key trials/);
+  assert.match(msg, /600s budget/);
+  assert.match(msg, /RNGIT_LINK_STAMP_TIMEOUT_MS/);
+  assert.match(msg, /link_cost/);
+  // Unknown announced cost falls back to the RNS default requirement (12.5).
+  const fallback = stampFailureMessage(null, 300000);
+  assert.match(fallback, /cost 12\.5/);
+  assert.match(fallback, /300s budget/);
 });

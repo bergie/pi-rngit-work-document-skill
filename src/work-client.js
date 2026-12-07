@@ -94,6 +94,38 @@ export const RNS_URL_RE =
 
 // --- Errors ---------------------------------------------------------------
 
+/** RNS default link-request stamp requirement (`Transport.LR_COST`), applied
+ * when the destination announced no explicit cost. */
+const DEFAULT_FALLBACK_COST = 12.5;
+
+/**
+ * Builds the actionable error for a failed/timed-out link stamp mining run
+ * (`Link.STAMP_FAILURE` from `@reticulum/core`). Under RNS 1.6.2 enforcement
+ * this is the dominant connect failure mode against nodes with elevated
+ * announced `link_cost`, so the message names the cost, the implied work and
+ * both remedies (raise the client budget, or lower the server cost).
+ * @param {number|null} linkCost - Cost announced by the destination (null =
+ *   unknown; the RNS default requirement of 12.5 applies).
+ * @param {number} budgetMs - Mining budget that was in effect.
+ * @returns {string}
+ */
+export function stampFailureMessage(linkCost, budgetMs) {
+  const cost = typeof linkCost === "number" ? linkCost : DEFAULT_FALLBACK_COST;
+  const trials = Math.round(2 ** cost);
+  const trialsLabel =
+    trials >= 1_000_000
+      ? `${(trials / 1_000_000).toFixed(1)}M`
+      : `${Math.round(trials / 1000)}k`;
+  const budget = Math.round(budgetMs / 1000);
+  return (
+    `Link establishment failed: the node requires a proof-of-work stamped ` +
+    `link request (announced cost ${cost} ≈ ${trialsLabel} key trials per ` +
+    `link) and mining did not finish within the ${budget}s budget ` +
+    `(Link.STAMP_FAILURE). Raise RNGIT_LINK_STAMP_TIMEOUT_MS, or ask the ` +
+    `node admin to lower the rngit server's \`link_cost\`.`
+  );
+}
+
 /**
  * Thrown when a `/mgmt/work` response carries a non-OK status byte.
  * `status` is the raw status code; `message` is the server's text.
@@ -531,6 +563,12 @@ export async function identityHashHex(identityPath) {
  *   requestTimeoutMs: number,
  *   linkStampTimeoutMs: number,
  * }}
+ *
+ * Default link stamp budget: the reference `rngit` server example config
+ * suggests `link_cost = 18.0`, so under RNS 1.6.2 enforcement every link
+ * request must mine ~2^18 key trials (fast on a desktop, minutes on phones
+ * and single-board devices). The budget must cover the exponential tail on
+ * the slowest device pi runs on, not the mean.
  */
 export function loadConfig(env = process.env, cwd = process.cwd()) {
   const url = env.RNGIT_URL ?? env.RNGIT_TARGET ?? discoverUrl(cwd);
@@ -558,7 +596,7 @@ export function loadConfig(env = process.env, cwd = process.cwd()) {
     identityPath: env.RNGIT_IDENTITY ?? defaultIdentityPath(),
     pathTimeoutMs: Number(env.RNGIT_PATH_TIMEOUT_MS ?? 30000),
     requestTimeoutMs: Number(env.RNGIT_REQUEST_TIMEOUT_MS ?? 300000),
-    linkStampTimeoutMs: Number(env.RNGIT_LINK_STAMP_TIMEOUT_MS ?? 300000),
+    linkStampTimeoutMs: Number(env.RNGIT_LINK_STAMP_TIMEOUT_MS ?? 600000),
     lockTimeoutMs: Number(env.RNGIT_LOCK_TIMEOUT_MS ?? 120000),
     lockStaleMs: Number(env.RNGIT_LOCK_STALE_MS ?? 900000),
   };
@@ -663,8 +701,9 @@ export class WorkClient {
    * @param {import("@reticulum/core").Identity["storage"]} [options.storageAdapter] - Custom identity storage.
    * @param {number} [options.pathTimeoutMs=30000] - Max time to learn the remote identity.
    * @param {number} [options.requestTimeoutMs=300000] - Per-request response timeout.
-   * @param {number} [options.linkStampTimeoutMs=300000] - Max time to mine the stamped
-   *   ephemeral link-request key when the destination requires one (RNS 1.6).
+   * @param {number} [options.linkStampTimeoutMs=600000] - Max time to mine the stamped
+   *   ephemeral link-request key when the destination requires one (RNS 1.6). Must
+   *   cover the exponential mining tail on the slowest device pi runs on.
    * @param {number} [options.identifyDelayMs=150] - Pause after `identify()` so the
    *   responder records the identity before the first request.
    */
@@ -680,7 +719,7 @@ export class WorkClient {
     this.rnsPort = options.rnsPort ?? null;
     this.pathTimeoutMs = options.pathTimeoutMs ?? 30000;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 300000;
-    this.linkStampTimeoutMs = options.linkStampTimeoutMs ?? 300000;
+    this.linkStampTimeoutMs = options.linkStampTimeoutMs ?? 600000;
     this.identifyDelayMs = options.identifyDelayMs ?? 150;
     this.storage =
       options.storageAdapter ??
@@ -769,7 +808,23 @@ export class WorkClient {
       this.remoteIdentity,
       this.rns,
     );
-    this.link = await dest.createLink();
+    try {
+      this.link = await dest.createLink();
+    } catch (err) {
+      // RNS 1.6.2 responders reject unstamped or under-stamped link requests,
+      // so the dominant connect failure against elevated `link_cost` nodes is
+      // the mining budget running out (Link.STAMP_FAILURE). Name the cost and
+      // the remedies instead of surfacing the raw internal error.
+      if (err instanceof Error && err.message.includes("STAMP_FAILURE")) {
+        const announced = await this.rns.transport
+          .recallLinkCost(this.targetHash)
+          .catch(() => null);
+        throw new Error(
+          stampFailureMessage(announced, this.linkStampTimeoutMs),
+        );
+      }
+      throw err;
+    }
     // @reticulum/core does not propagate Reticulum.compressionProvider to Links,
     // so inject the bz2 module directly (needed for rngit's compressed responses).
     this.link.bz2 = this.bz2;
