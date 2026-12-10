@@ -1,5 +1,7 @@
 # Changelog
 ## [Unreleased]
+### Removed
+- The run lockfile: concurrent `work.js` invocations are no longer serialized with a `<identity>.lock` file, and the `RNGIT_LOCK_TIMEOUT_MS` / `RNGIT_LOCK_STALE_MS` env vars are gone. The races the lock guarded against are handled directly now: identity writes were already atomic (temp file + rename), the skill's storage adapter is identity-only so there is no shared RNS cache state, and concurrent first-use key generation converges — each run re-reads the identity after saving and adopts whichever key won the rename race, so parallel runs always use a single identity
 
 ## [0.9.0] - 2026-12-07
 ### Fixed

@@ -26,16 +26,15 @@
 
 import { readFileSync } from "node:fs";
 import {
-  WorkClient,
   ConfigError,
-  WorkError,
-  Status,
-  FileLock,
   defaultIdentityPath,
-  identityHashHex,
-  loadConfig,
   formatList,
   formatView,
+  identityHashHex,
+  loadConfig,
+  Status,
+  WorkClient,
+  WorkError,
 } from "../../../src/work-client.js";
 
 /** Operations recognised on the CLI. */
@@ -84,54 +83,49 @@ async function main() {
 
   const client = new WorkClient(config);
   const json = Boolean(flags.json);
-  // Serialize concurrent runs: without a shared rnsd each invocation boots its
-  // own Reticulum stack while sharing one identity key and cache storage, so
-  // parallel runs race on that state and fail. The lock queues them instead.
-  const lock = new FileLock(`${config.identityPath}.lock`, {
-    timeoutMs: config.lockTimeoutMs,
-    staleMs: config.lockStaleMs,
-  });
-  try {
-    await lock.acquire();
-  } catch (err) {
-    return fail(err, 1);
-  }
   let exitCode = 0;
   try {
     // @reticulum/core logs at DEBUG to stdout; silence the whole connect→request→
     // teardown lifecycle unless --verbose, so only our result reaches stdout.
-    const output = await withStdoutSilenced(Boolean(flags.verbose), async () => {
-      try {
-        await client.connect();
-        switch (operation) {
-          case "list":
-            return await runList(client, flags, json);
-          case "view":
-            return await runView(client, positional, flags, json);
-          case "create":
-          case "propose":
-            return await runCreate(client, operation, positional, flags, json);
-          case "edit":
-            return await runEdit(client, positional, flags, json);
-          case "update":
-            return await runUpdate(client, positional, flags, json);
-          case "complete":
-            return await runLifecycle(client, "complete", positional, json);
-          case "activate":
-            return await runLifecycle(client, "activate", positional, json);
-          default:
-            throw new ConfigError(`Unknown operation: ${operation}`);
+    const output = await withStdoutSilenced(
+      Boolean(flags.verbose),
+      async () => {
+        try {
+          await client.connect();
+          switch (operation) {
+            case "list":
+              return await runList(client, flags, json);
+            case "view":
+              return await runView(client, positional, flags, json);
+            case "create":
+            case "propose":
+              return await runCreate(
+                client,
+                operation,
+                positional,
+                flags,
+                json,
+              );
+            case "edit":
+              return await runEdit(client, positional, flags, json);
+            case "update":
+              return await runUpdate(client, positional, flags, json);
+            case "complete":
+              return await runLifecycle(client, "complete", positional, json);
+            case "activate":
+              return await runLifecycle(client, "activate", positional, json);
+            default:
+              throw new ConfigError(`Unknown operation: ${operation}`);
+          }
+        } finally {
+          await client.close();
         }
-      } finally {
-        await client.close();
-      }
-    });
+      },
+    );
     if (output !== undefined) console.log(output);
   } catch (err) {
     reportError(err);
     exitCode = err instanceof WorkError ? 2 : 1;
-  } finally {
-    await lock.release();
   }
   process.exit(exitCode);
 }
@@ -157,10 +151,9 @@ async function runCreate(client, operation, positional, flags, json) {
   const content = await readContent(flags.file);
   if (!content.trim()) throw new ConfigError("Content is empty");
   const usePropose = operation === "propose" || flags.propose === true;
-  const result =
-    usePropose
-      ? await client.propose(title, content)
-      : await client.create(title, content);
+  const result = usePropose
+    ? await client.propose(title, content)
+    : await client.create(title, content);
   return json
     ? JSON.stringify(result, null, 2)
     : `${usePropose ? "Proposed" : "Created"} ${result.scope} work document #${result.id} ("${title}")`;
@@ -218,14 +211,17 @@ async function withStdoutSilenced(verbose, fn) {
  * @param {Record<string, any>} flags
  */
 async function runIdentity(flags) {
-  const identityPath = flags.identity ?? process.env.RNGIT_IDENTITY ?? defaultIdentityPath();
+  const identityPath =
+    flags.identity ?? process.env.RNGIT_IDENTITY ?? defaultIdentityPath();
   const hash = await identityHashHex(identityPath);
   console.log("Pi rngit identity");
   console.log(`  key file : ${identityPath}`);
   console.log(`  hash     : ${hash}`);
   console.log("");
   console.log("To let this identity act, the rngit node admin must grant it");
-  console.log("permissions, then (re)start rngit. Example (~/.rngit/config [access]):");
+  console.log(
+    "permissions, then (re)start rngit. Example (~/.rngit/config [access]):",
+  );
   console.log("");
   console.log(`  <group> = r:all, w:${hash}, i:${hash}`);
   console.log("");
@@ -235,8 +231,12 @@ async function runIdentity(flags) {
   console.log(`  w:${hash}`);
   console.log(`  i:${hash}`);
   console.log("");
-  console.log("Permission flags: r=read, w=write, i=interact, p=propose, adm=admin.");
-  console.log("create/edit/update need w + i; propose needs p; list/view need r.");
+  console.log(
+    "Permission flags: r=read, w=write, i=interact, p=propose, adm=admin.",
+  );
+  console.log(
+    "create/edit/update need w + i; propose needs p; list/view need r.",
+  );
 }
 
 // --- Arg parsing & helpers ------------------------------------------------
@@ -346,11 +346,8 @@ Configuration (env vars):
   RNGIT_URL=rns://<hash>/<group>/<repo>   (or RNGIT_TARGET_HASH + RNGIT_GROUP + RNGIT_REPO)
   RNS_HOST, RNS_PORT                       (local rnsd, default 127.0.0.1:42424)
   RNGIT_IDENTITY                           (path to pi's identity key)
-  RNGIT_LOCK_TIMEOUT_MS                    (max wait for the run lock, default 120000)
-  RNGIT_LOCK_STALE_MS                      (age at which a stuck lock is broken, default 900000)
 
 Flags --url --host --port --identity override the env vars for one run.
---json prints structured output instead of formatted text.
-Runs are serialized with a lock file: invoke one work.js command at a time.`);
+--json prints structured output instead of formatted text.`);
   process.exit(code);
 }

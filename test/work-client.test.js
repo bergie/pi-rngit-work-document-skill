@@ -8,7 +8,6 @@
 
 import { strict as assert } from "node:assert";
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -17,21 +16,20 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MsgPack, Reticulum } from "@reticulum/core";
+import { Identity, MsgPack, Reticulum } from "@reticulum/core";
 import {
   buildRequest,
   ConfigError,
   discoverUrl,
-  FileLock,
   FileStorageAdapter,
   formatList,
   formatView,
   IDX_REPOSITORY,
   identityHashHex,
-  LockTimeoutError,
   loadConfig,
   parseRemoteUrl,
   parseResponse,
+  resolveIdentity,
   Status,
   stampFailureMessage,
   statusLabel,
@@ -344,83 +342,67 @@ test("FileStorageAdapter.saveKey persists the key and leaves no temp files", asy
   assert.deepEqual(leftovers, []);
 });
 
-// --- FileLock -------------------------------------------------------------
+// --- Identity bootstrap (lock-free concurrency) ---------------------------
 
-test("FileLock serializes exclusive access", async () => {
-  const path = join(
-    mkdtempSync(join(tmpdir(), "rngit-lock-")),
-    "identity.key.lock",
+/** @param {Uint8Array} a @param {Uint8Array} b */
+function bytesEqual(a, b) {
+  return a.length === b.length && a.every((byte, i) => byte === b[i]);
+}
+
+test("resolveIdentity loads an existing key without regenerating", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rngit-identity-"));
+  const storage = new FileStorageAdapter(join(dir, "identity.key"));
+  const first = await Identity.generate();
+  await storage.saveKey(await first.getPrivateKey());
+  const loaded = await resolveIdentity(storage);
+  assert.ok(
+    bytesEqual(await loaded.getPrivateKey(), await first.getPrivateKey()),
   );
-  const a = new FileLock(path, { timeoutMs: 200, retryMs: 10 });
-  await a.acquire();
-  const b = new FileLock(path, { timeoutMs: 200, retryMs: 10 });
-  await assert.rejects(() => b.acquire(), LockTimeoutError);
-  await a.release();
-  await b.acquire(); // now succeeds
-  await b.release();
-  assert.equal(existsSync(path), false);
 });
 
-test("FileLock breaks locks left behind by a crashed run", async () => {
-  const path = join(
-    mkdtempSync(join(tmpdir(), "rngit-lock-")),
-    "identity.key.lock",
-  );
-  // Simulate a holder that died 10 minutes ago.
-  writeFileSync(path, `999999 ${Date.now() - 10 * 60 * 1000}\n`);
-  const lock = new FileLock(path, {
-    timeoutMs: 500,
-    retryMs: 10,
-    staleMs: 60 * 1000,
-  });
-  await lock.acquire();
-  await lock.release();
-  assert.equal(existsSync(path), false);
+test("resolveIdentity generates and persists on first use", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rngit-identity-"));
+  const storage = new FileStorageAdapter(join(dir, "identity.key"));
+  const identity = await resolveIdentity(storage);
+  const saved = await storage.loadKey();
+  assert.ok(saved);
+  assert.ok(bytesEqual(await identity.getPrivateKey(), saved));
+  // A second run on the same path resolves to the same identity.
+  const again = await resolveIdentity(storage);
+  assert.ok(bytesEqual(await again.getPrivateKey(), saved));
 });
 
-test("FileLock.withLock releases on success and on failure", async () => {
-  const path = join(
-    mkdtempSync(join(tmpdir(), "rngit-lock-")),
-    "identity.key.lock",
+test("resolveIdentity converges when a concurrent run wins the rename race", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rngit-identity-"));
+  const winner = await Identity.generate();
+  const winnerBytes = await winner.getPrivateKey();
+  class RacingStorage extends FileStorageAdapter {
+    async saveKey(bytes) {
+      await super.saveKey(bytes);
+      // A concurrent first run renames its key over ours right after we save.
+      await super.saveKey(winnerBytes);
+    }
+  }
+  const identity = await resolveIdentity(
+    new RacingStorage(join(dir, "identity.key")),
   );
-  const lock = new FileLock(path, { timeoutMs: 500, retryMs: 10 });
-  assert.equal(await lock.withLock(async () => "ok"), "ok");
-  assert.equal(existsSync(path), false);
-  await assert.rejects(
-    () =>
-      lock.withLock(async () => {
-        throw new Error("boom");
-      }),
-    /boom/,
-  );
-  assert.equal(existsSync(path), false); // released despite the throw
+  assert.ok(bytesEqual(await identity.getPrivateKey(), winnerBytes));
 });
 
-test("FileLock with timeout 0 fails fast while held", async () => {
-  const path = join(
-    mkdtempSync(join(tmpdir(), "rngit-lock-")),
-    "identity.key.lock",
-  );
-  const a = new FileLock(path, { timeoutMs: 0 });
-  await a.acquire();
-  const b = new FileLock(path, { timeoutMs: 0 });
-  await assert.rejects(() => b.acquire(), LockTimeoutError);
-  await a.release();
+test("resolveIdentity refuses to overwrite a corrupt key file", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rngit-identity-"));
+  const storage = new FileStorageAdapter(join(dir, "identity.key"));
+  await storage.saveKey(new Uint8Array(7));
+  await assert.rejects(() => resolveIdentity(storage), /refusing to overwrite/);
 });
 
-test("loadConfig exposes lock tuning from env", () => {
+test("loadConfig no longer exposes run-lock tuning", () => {
   const cfg = loadConfig(
     { RNGIT_URL: URL, RNGIT_LOCK_TIMEOUT_MS: "5", RNGIT_LOCK_STALE_MS: "6" },
     fixture((d) => d),
   );
-  assert.equal(cfg.lockTimeoutMs, 5);
-  assert.equal(cfg.lockStaleMs, 6);
-  const defaults = loadConfig(
-    { RNGIT_URL: URL },
-    fixture((d) => d),
-  );
-  assert.equal(defaults.lockTimeoutMs, 120000);
-  assert.equal(defaults.lockStaleMs, 900000);
+  assert.equal(cfg.lockTimeoutMs, undefined);
+  assert.equal(cfg.lockStaleMs, undefined);
 });
 
 test("loadConfig exposes link stamp budget from env", () => {
